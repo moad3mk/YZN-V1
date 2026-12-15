@@ -1,0 +1,403 @@
+const {
+  Client, GatewayIntentBits, Partials, EmbedBuilder, ActionRowBuilder,
+  ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, ModalBuilder,
+  TextInputBuilder, TextInputStyle, ChannelType, PermissionFlagsBits
+} = require("discord.js");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const TOKEN = process.env.DISCORD_TOKEN;
+const CLIENT_ID = process.env.CLIENT_ID;
+const GUILD_ID = process.env.GUILD_ID;
+const PREFIX = process.env.PREFIX || "!";
+if (!TOKEN) throw new Error("DISCORD_TOKEN is missing");
+
+const DATA_FILE = path.join(__dirname, "data.json");
+const fresh = () => ({
+  guilds: {},
+  tickets: {},
+  points: {},
+  history: []
+});
+let db = fresh();
+try { if (fs.existsSync(DATA_FILE)) db = { ...fresh(), ...JSON.parse(fs.readFileSync(DATA_FILE, "utf8")) }; }
+catch (e) { console.error("Could not read data.json:", e); }
+function save() { fs.writeFileSync(DATA_FILE, JSON.stringify(db, null, 2)); }
+function guildCfg(guildId) {
+  if (!db.guilds[guildId]) db.guilds[guildId] = {
+    staffRoles: [], seniorRoles: [], closeRoles: [], inspectRoles: [], addPointRoles: [],
+    commandChannelId: "", ratingChannelId: "", ticketCategoryId: "",
+    typeCategories: {}, panelChannelId: "", panelMessageId: ""
+  };
+  return db.guilds[guildId];
+}
+function hasRole(member, ids=[]) { return !!member && ids.some(id => member.roles.cache.has(id)); }
+function isSenior(member, cfg) { return hasRole(member, cfg.seniorRoles); }
+function canInspect(member, cfg) { return isSenior(member, cfg) || hasRole(member, cfg.inspectRoles); }
+function canAddPoints(member, cfg) { return isSenior(member, cfg) || hasRole(member, cfg.addPointRoles); }
+function isStaff(member, cfg) { return hasRole(member, cfg.staffRoles) || isSenior(member, cfg); }
+function isTicket(ch) { return !!db.tickets[ch.id]; }
+function mentionList(ids) { return ids.length ? ids.map(x => `<@&${x}>`).join(" ") : "غير محدد"; }
+function baseEmbed(title, description) {
+  return new EmbedBuilder().setColor(0x5865F2).setTitle(title).setDescription(description).setTimestamp();
+}
+function ticketButtons() {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("ticket_claim").setLabel("استلام").setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId("ticket_leave").setLabel("ترك").setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId("ticket_close").setLabel("قفل").setStyle(ButtonStyle.Danger)
+  );
+}
+function mainPanelEmbed() {
+  return baseEmbed("MM Tickets", [
+    " <:BnOhEba:1504833734648795289> افتح تذكرة باستخدام القائمة بالأسفل",
+    "- يرجى قراءة جميع المعلومات بعناية قبل إنشاء تذكرة.",
+    "",
+    " <:emoji:1449195554977349702> قبل فتح التذكرة",
+    "- يجب أن يوافق الطرفان على استخدام وسيط MM قبل فتح تذكرة.",
+    "- قد يؤدي إساءة استخدام التذاكر إلى الحظر.",
+    "",
+    " <:GulfRecPecT:1504836276598341863> كيف يعمل MM",
+    "- الحماية تنطبق فقط على الصفقات داخل التذاكر الرسمية.",
+    "- الصفقات خارج التذاكر ليست مشمولة بالحماية.",
+    "- يمكن للطاقم تأخير أو إيقاف أي صفقة غير آمنة.",
+    "",
+    " <:emoji:1449161751743435006> الأمان والحماية",
+    "- تحقق من هوية أي شخص يدّعي أنه من الطاقم.",
+    "- لا تتم إدارة الاستردادات أو النزاعات بعد اكتمال الصفقة.",
+    "",
+    " <:BnOhEba:1504836394395373588> نظام تكتات الوسطاء",
+    "- اختر درجة الوسيط المناسبة لقيمة الصفقة.",
+    "- عبّئ النموذج بالمعلومات المطلوبة.",
+    "- تأكد أن ضمان الوسيط يغطي قيمة الصفقة بالكامل.",
+    "",
+    "خذ وقتك، وتحقق من كل شيء، وتداول بمسؤولية."
+  ].join("\n"));
+}
+function ticketTypeMenu() {
+  return new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder().setCustomId("ticket_type").setPlaceholder("اختر درجة الوسيط").addOptions(
+      { label: "Junior MM", value: "Junior MM", description: "الدرجة الأولى" },
+      { label: "Reliable MM", value: "Reliable MM", description: "الدرجة الثانية" },
+      { label: "Trusted MM", value: "Trusted MM", description: "الدرجة الثالثة" },
+      { label: "MONEY MM", value: "MONEY MM", description: "تذاكر الأموال" }
+    )
+  );
+}
+function settingsEmbed(cfg) {
+  return baseEmbed("لوحة تحكم MM Tickets", [
+    "**إعدادات الرتب**",
+    `رتب الاستلام: ${mentionList(cfg.staffRoles)}`,
+    `رتب القفل الإضافية: ${mentionList(cfg.closeRoles)}`,
+    `الرتب العليا: ${mentionList(cfg.seniorRoles)}`,
+    `رتب فحص النقاط: ${mentionList(cfg.inspectRoles)}`,
+    `رتب إضافة النقاط: ${mentionList(cfg.addPointRoles)}`,
+    "",
+    "**إعدادات الرومات والتصنيفات**",
+    `روم الأوامر: ${cfg.commandChannelId ? `<#${cfg.commandChannelId}>` : "غير محدد"}`,
+    `روم التقييم: ${cfg.ratingChannelId ? `<#${cfg.ratingChannelId}>` : "غير محدد"}`,
+    `تصنيف التكتات الافتراضي: ${cfg.ticketCategoryId ? `<#${cfg.ticketCategoryId}>` : "غير محدد"}`,
+    `روم لوحة التكتات: ${cfg.panelChannelId ? `<#${cfg.panelChannelId}>` : "غير محدد"}`,
+    "",
+    "استخدم الأزرار لتعديل الإعدادات، ثم انشر لوحة التكتات."
+  ].join("\n"));
+}
+function settingsRows() {
+  return [
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId("cfg_staff").setLabel("رتب الاستلام").setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId("cfg_close").setLabel("رتب القفل").setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId("cfg_senior").setLabel("الرتب العليا").setStyle(ButtonStyle.Primary)
+    ),
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId("cfg_inspect").setLabel("رتب فحص النقاط").setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId("cfg_addpoints").setLabel("رتب إضافة النقاط").setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId("cfg_channels").setLabel("إعداد الرومات").setStyle(ButtonStyle.Secondary)
+    ),
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId("cfg_category").setLabel("تصنيف التكتات").setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId("cfg_publish").setLabel("نشر لوحة التكتات").setStyle(ButtonStyle.Success)
+    )
+  ];
+}
+function roleModal(id, title, label, placeholder) {
+  const modal = new ModalBuilder().setCustomId(id).setTitle(title);
+  const input = new TextInputBuilder().setCustomId("ids").setLabel(label).setStyle(TextInputStyle.Paragraph)
+    .setRequired(false).setPlaceholder(placeholder);
+  modal.addComponents(new ActionRowBuilder().addComponents(input));
+  return modal;
+}
+function parseIds(s) { return [...new Set((s.match(/\d{17,20}/g) || []))]; }
+function addPoint(userId, amount, reason="manual") {
+  db.points[userId] = (db.points[userId] || 0) + amount;
+  db.history.push({ userId, amount, reason, at: Date.now() });
+  save();
+}
+function sevenDayStats(userId) {
+  const since = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const claims = db.history.filter(x => x.userId === userId && x.at >= since && x.reason === "claim");
+  const rows = db.history.filter(x => x.userId === userId && x.at >= since && x.reason === "ticket");
+  return { accepted: claims.length, valid: rows.filter(x=>x.amount > 0).length, points: rows.reduce((n,x)=>n+x.amount,0) };
+}
+async function replyPrivate(interaction, content) {
+  if (interaction.deferred || interaction.replied) return interaction.followUp({ content, ephemeral: true });
+  return interaction.reply({ content, ephemeral: true });
+}
+const client = new Client({
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
+  partials: [Partials.Channel]
+});
+
+client.once("ready", () => console.log(`MM Tickets online: ${client.user.tag}`));
+
+client.on("messageCreate", async message => {
+  if (!message.guild || message.author.bot) return;
+  const cfg = guildCfg(message.guild.id);
+  const content = message.content.trim();
+
+  if (content === `${PREFIX}لوحة تحكم`) {
+    if (!message.member.permissions.has(PermissionFlagsBits.Administrator) && !isSenior(message.member, cfg))
+      return message.reply("هذه اللوحة للرتب العليا أو إدارة السيرفر فقط.");
+    return message.reply({ embeds: [settingsEmbed(cfg)], components: settingsRows() });
+  }
+
+  if (isTicket(message.channel)) {
+    const t = db.tickets[message.channel.id];
+    if (t.assignedId && message.author.id === t.assignedId && content === "+") {
+      t.plusAt = Date.now(); save();
+      if (cfg.ratingChannelId) {
+        const rating = message.guild.channels.cache.get(cfg.ratingChannelId);
+        if (rating) rating.send({ content: `يرجى تقييم الوسيط <@${t.assignedId}> بعد انتهاء التريد. التذكرة: ${message.channel.name}` }).catch(()=>{});
+      }
+    }
+    if (t.confirm && [t.ownerId, t.partnerId].includes(message.author.id)) {
+      const answer = content.replace(/\s/g, "");
+      if (answer === "موافق") t.confirm.answers[message.author.id] = "yes";
+      if (answer === "رفض") t.confirm.answers[message.author.id] = "no";
+      save();
+      if (answer === "موافق" || answer === "رفض") {
+        if (t.confirm.answers[t.ownerId] === "no" || t.confirm.answers[t.partnerId] === "no") {
+          message.channel.send("❌ تم رفض التريد من أحد الطرفين.");
+          t.confirm = null; save();
+        } else if (t.confirm.answers[t.ownerId] === "yes" && t.confirm.answers[t.partnerId] === "yes") {
+          await message.react("✅").catch(()=>{});
+          await message.channel.send("**تم تأكيد التريد**\n✅ وافق الطرفان على التريد.\n\nيمكن للوسيط الآن إكمال التريد.");
+          t.confirm = null; save();
+        }
+      }
+    }
+  }
+
+  if (cfg.commandChannelId && message.channel.id !== cfg.commandChannelId) return;
+  const args = content.split(/\s+/);
+  const cmd = args[0];
+
+  if (cmd === "-نقاط") {
+    const user = message.mentions.users.first() || message.author;
+    return message.reply(`⭐ نقاط <@${user.id}>: **${db.points[user.id] || 0}**`);
+  }
+  if (cmd === "-فحص-نقاط") {
+    if (!canInspect(message.member, cfg)) return message.reply("ما عندكش صلاحية استخدام الأمر.");
+    const user = message.mentions.users.first();
+    if (!user) return message.reply("استعمل: -فحص-نقاط @عضو");
+    const s = sevenDayStats(user.id);
+    return message.reply({ embeds: [baseEmbed("📊 فحص نقاط الإداري",
+      `👤 **وسيط:** <@${user.id}>\n📅 **الفترة:** آخر 7 أيام\n🎫 **التذاكر المستلمة:** ${s.accepted}\n✅ **التذاكر الصحيحة:** ${s.valid}\n⭐ **النقاط المستحقة:** ${s.points}`)] });
+  }
+  if (cmd === "-اضافة-نقاط") {
+    if (!canAddPoints(message.member, cfg)) return message.reply("ما عندكش صلاحية استخدام الأمر.");
+    const user = message.mentions.users.first();
+    const amount = Number(args.find(x => /^\d+$/.test(x)));
+    if (!user || !Number.isInteger(amount) || amount < 1) return message.reply("استعمل: -اضافة-نقاط @عضو عدد");
+    addPoint(user.id, amount, "manual");
+    return message.reply(`تمت إضافة **${amount}** نقطة إلى <@${user.id}>.`);
+  }
+  if (cmd === "-نقاط-جميع") {
+    const sorted = Object.entries(db.points).sort((a,b)=>b[1]-a[1]);
+    const lines = sorted.length ? sorted.map(([id,n],i)=>`**${i+1}.** <@${id}> — **${n}** نقطة`).join("\n") : "لا توجد نقاط مسجلة حالياً.";
+    return message.reply({ embeds: [baseEmbed("🏆 قائمة نقاط الوسطاء", lines)] });
+  }
+
+  if (isTicket(message.channel)) {
+    const t = db.tickets[message.channel.id];
+    if (cmd === "-rename") {
+      if (!isStaff(message.member, cfg) && message.author.id !== t.ownerId) return message.reply("ما عندكش صلاحية.");
+      const name = args.slice(1).join("-").replace(/[^a-zA-Z0-9\u0600-\u06FF-]/g,"").slice(0,90);
+      if (!name) return message.reply("استعمل: -rename الاسم");
+      await message.channel.setName(name).catch(()=>{});
+      return message.reply("تم تغيير اسم التذكرة.");
+    }
+    if (cmd === "-add") {
+      const user = message.mentions.users.first();
+      if (!user) return message.reply("استعمل: -add @عضو");
+      await message.channel.permissionOverwrites.edit(user.id, { ViewChannel: true, SendMessages: true, ReadMessageHistory: true });
+      return message.reply(`تمت إضافة <@${user.id}> للتذكرة.`);
+    }
+    if (cmd === "-تاكيد") {
+      if (message.author.id !== t.assignedId && !isSenior(message.member,cfg)) return message.reply("الأمر للوسيط المستلم فقط.");
+      t.confirm = { answers: {}, ownerId: t.ownerId, partnerId: t.partnerId };
+      save();
+      return message.channel.send({ embeds: [baseEmbed("تأكيد التريد",
+        "**يرجى من الطرفين كتابة:**\n\n✅ **موافق**\n\n❌ **رفض**\n\n> لن يتم احتساب الرسائل إلا من طرفي التريد.")] });
+    }
+  }
+});
+
+client.on("interactionCreate", async interaction => {
+  const guild = interaction.guild;
+  if (!guild) return;
+  const cfg = guildCfg(guild.id);
+
+  if (interaction.isStringSelectMenu() && interaction.customId === "ticket_type") {
+    const modal = new ModalBuilder().setCustomId(`ticket_form:${interaction.values[0]}`).setTitle("MM Ticket");
+    const fields = [
+      ["trade", "التريد بالتفصيل", "اشرح تفاصيل الصفقة"],
+      ["partner", "يوزر الطرف الثاني", "اكتب منشن أو ID الطرف الثاني"],
+      ["tip", "التيب / الهدية", "اكتب قيمة التيب أو الهدية"]
+    ];
+    for (const [id,label,placeholder] of fields) modal.addComponents(new ActionRowBuilder().addComponents(
+      new TextInputBuilder().setCustomId(id).setLabel(label).setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1000).setPlaceholder(placeholder)
+    ));
+    return interaction.showModal(modal);
+  }
+
+  if (interaction.isModalSubmit() && interaction.customId.startsWith("ticket_form:")) {
+    await interaction.deferReply({ ephemeral: true });
+    const type = interaction.customId.split(":")[1];
+    const trade = interaction.fields.getTextInputValue("trade");
+    const partnerRaw = interaction.fields.getTextInputValue("partner");
+    const tip = interaction.fields.getTextInputValue("tip");
+    const partnerId = (partnerRaw.match(/\d{17,20}/) || [])[0];
+    if (!partnerId || partnerId === interaction.user.id) return interaction.editReply("اكتب منشن أو ID صحيح للطرف الثاني، ولازم يكون شخص غيرك.");
+    const partner = await guild.members.fetch(partnerId).catch(()=>null);
+    if (!partner) return interaction.editReply("ما قدرتش نلقى الطرف الثاني في السيرفر.");
+    const categoryId = cfg.typeCategories[type] || cfg.ticketCategoryId || null;
+    const safeName = `mm-${type.toLowerCase().replace(/\s+/g,"-")}-${interaction.user.username}`.toLowerCase().replace(/[^a-z0-9-]/g,"").slice(0,90);
+    const overwrites = [
+      { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+      { id: interaction.user.id, allow: [PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages,PermissionFlagsBits.ReadMessageHistory] },
+      { id: partnerId, allow: [PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages,PermissionFlagsBits.ReadMessageHistory] },
+      { id: client.user.id, allow: [PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages,PermissionFlagsBits.ManageChannels,PermissionFlagsBits.ReadMessageHistory] }
+    ];
+    for (const roleId of cfg.staffRoles) overwrites.push({ id: roleId, allow: [PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory] });
+    for (const roleId of cfg.seniorRoles) overwrites.push({ id: roleId, allow: [PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory] });
+    let channel;
+    try {
+      channel = await guild.channels.create({ name: safeName, type: ChannelType.GuildText, parent: categoryId, permissionOverwrites: overwrites });
+    } catch (e) { console.error(e); return interaction.editReply("فشل إنشاء التذكرة. تأكد من صلاحيات البوت والتصنيف."); }
+    db.tickets[channel.id] = { ownerId: interaction.user.id, partnerId, type, trade, tip, assignedId: null, plusAt: null, createdAt: Date.now(), confirm: null };
+    save();
+    // Close automatically after 15 minutes if no mediator has claimed the ticket.
+    setTimeout(async () => {
+      const pending = db.tickets[channel.id];
+      if (pending && !pending.assignedId) {
+        delete db.tickets[channel.id];
+        save();
+        await channel.send("⏰ تم إغلاق التذكرة تلقائياً لعدم استلامها خلال 15 دقيقة.").catch(()=>{});
+        setTimeout(() => channel.delete("MM ticket not claimed within 15 minutes").catch(()=>{}), 3000);
+      }
+    }, 15 * 60 * 1000);
+    const embed = baseEmbed("طلب وسيط",
+      ` <:emoji:1449195429584699503> تم إضافة الطرف الثاني إلى التذكرة بنجاح\n\n` +
+      `<:emoji:1449161751743435006> الرجاء الانتظار حتى يقوم الوسيط بالرد.\n` +
+      "ملاحظة: في حال عدم الرد خلال 15 دقيقة سيتم إغلاق التذكرة (تنبيه فقط؛ الإغلاق الآلي يحتاج تفعيل إعداد إضافي).\n\n" +
+      `**نوع التذكرة**\n${type}\n\n**التيب**\n${tip}\n\n**الطرف الثاني**\n<@${partnerId}>\n\n**التريد بالتفصيل**\n${trade}`);
+    await channel.send({ content: `<@${interaction.user.id}> <@${partnerId}>`, embeds: [embed], components: [ticketButtons()] });
+    return interaction.editReply(`تم فتح تذكرتك: ${channel}`);
+  }
+
+  if (interaction.isButton() && interaction.customId.startsWith("cfg_")) {
+    if (!interaction.member.permissions.has(PermissionFlagsBits.Administrator) && !isSenior(interaction.member,cfg))
+      return replyPrivate(interaction,"هذه الإعدادات للرتب العليا أو إدارة السيرفر فقط.");
+    const key = interaction.customId;
+    if (key === "cfg_publish") {
+      await interaction.deferReply({ ephemeral: true });
+      const ch = interaction.channel;
+      const sent = await ch.send({ embeds: [mainPanelEmbed()], components: [ticketTypeMenu()] });
+      cfg.panelChannelId = ch.id; cfg.panelMessageId = sent.id; save();
+      return interaction.editReply("تم نشر لوحة فتح التكتات في هذا الروم.");
+    }
+    const roleKeys = { cfg_staff:["staffRoles","رتب الاستلام"], cfg_close:["closeRoles","رتب القفل"], cfg_senior:["seniorRoles","الرتب العليا"], cfg_inspect:["inspectRoles","رتب فحص النقاط"], cfg_addpoints:["addPointRoles","رتب إضافة النقاط"] };
+    if (roleKeys[key]) {
+      const [prop,label] = roleKeys[key];
+      return interaction.showModal(roleModal(`save_roles:${prop}`,label,`${label} (آيديات الرتب)`,`ضع آيديات الرتب مفصولة بمسافة أو منشن`));
+    }
+    if (key === "cfg_channels") {
+      const modal = new ModalBuilder().setCustomId("save_channels").setTitle("إعداد الرومات");
+      const fields = [
+        ["commands","آيدي روم الأوامر",cfg.commandChannelId],
+        ["rating","آيدي روم التقييم",cfg.ratingChannelId],
+        ["category","آيدي تصنيف التكتات",cfg.ticketCategoryId]
+      ];
+      for (const [id,label,value] of fields) modal.addComponents(new ActionRowBuilder().addComponents(
+        new TextInputBuilder().setCustomId(id).setLabel(label).setStyle(TextInputStyle.Short).setRequired(false).setValue(value || "")
+      ));
+      return interaction.showModal(modal);
+    }
+    if (key === "cfg_category") {
+      const modal = new ModalBuilder().setCustomId("save_categories").setTitle("تصنيفات أنواع التكتات");
+      const types = ["Junior MM","Reliable MM","Trusted MM","MONEY MM"];
+      for (let i=0;i<types.length;i++) modal.addComponents(new ActionRowBuilder().addComponents(
+        new TextInputBuilder().setCustomId(`c${i}`).setLabel(types[i] + " (آيدي التصنيف)").setStyle(TextInputStyle.Short).setRequired(false).setValue(cfg.typeCategories[types[i]] || "")
+      ));
+      return interaction.showModal(modal);
+    }
+  }
+
+  if (interaction.isModalSubmit() && interaction.customId.startsWith("save_roles:")) {
+    const prop = interaction.customId.split(":")[1];
+    cfg[prop] = parseIds(interaction.fields.getTextInputValue("ids")); save();
+    return replyPrivate(interaction,"تم حفظ الرتب بنجاح.");
+  }
+  if (interaction.isModalSubmit() && interaction.customId === "save_channels") {
+    const get = id => (interaction.fields.getTextInputValue(id).match(/\d{17,20}/)||[])[0] || "";
+    cfg.commandChannelId = get("commands"); cfg.ratingChannelId = get("rating"); cfg.ticketCategoryId = get("category"); save();
+    return replyPrivate(interaction,"تم حفظ إعدادات الرومات.");
+  }
+  if (interaction.isModalSubmit() && interaction.customId === "save_categories") {
+    const types = ["Junior MM","Reliable MM","Trusted MM","MONEY MM"];
+    for (let i=0;i<types.length;i++) cfg.typeCategories[types[i]] = (interaction.fields.getTextInputValue(`c${i}`).match(/\d{17,20}/)||[])[0] || "";
+    save(); return replyPrivate(interaction,"تم حفظ تصنيفات أنواع التكتات.");
+  }
+
+  if (interaction.isButton() && ["ticket_claim","ticket_leave","ticket_close"].includes(interaction.customId)) {
+    const t = db.tickets[interaction.channel.id];
+    if (!t) return replyPrivate(interaction,"هذه التذكرة غير مسجلة في النظام.");
+    if (interaction.customId === "ticket_claim") {
+      if (!isStaff(interaction.member,cfg)) return replyPrivate(interaction,"ما عندكش رتبة تسمحلك باستلام التذاكر.");
+      if (t.assignedId) return replyPrivate(interaction,`<:BnOhEba:1504832716263133206> - عـزيـزي الإداري.\n\n> هـذة الـتـذكـرة مُـسـتـلـمـة بـالـفـعـل مـن قـبـل <@${t.assignedId}>`);
+      t.assignedId = interaction.user.id;
+      db.history.push({ userId: interaction.user.id, amount: 0, reason: "claim", at: Date.now(), channelId: interaction.channel.id });
+      save();
+      await interaction.channel.permissionOverwrites.edit(interaction.user.id,{ ViewChannel:true,SendMessages:true,ReadMessageHistory:true });
+      for (const roleId of [...cfg.staffRoles,...cfg.seniorRoles]) {
+        await interaction.channel.permissionOverwrites.edit(roleId,{ ViewChannel:true,SendMessages:false,ReadMessageHistory:true }).catch(()=>{});
+      }
+      await interaction.channel.send(`- عـزيـزي الـعـضـو .\n\n- تـم إسـتـلام تـذكـرتـك مـن قـبـل أحـد أفـراد طـاقـم الـوسـطـاء : <@${interaction.user.id}>`);
+      return replyPrivate(interaction,"تم استلام التذكرة بنجاح.");
+    }
+    if (interaction.customId === "ticket_leave") {
+      if (t.assignedId !== interaction.user.id) return replyPrivate(interaction,"زر الترك متاح للوسيط المستلم فقط.");
+      const old = t.assignedId; t.assignedId = null; t.plusAt = null; save();
+      for (const roleId of [...cfg.staffRoles,...cfg.seniorRoles]) await interaction.channel.permissionOverwrites.edit(roleId,{ViewChannel:true,SendMessages:true,ReadMessageHistory:true}).catch(()=>{});
+      await interaction.channel.send(`- تم ترك تذكرة من قبل <@${old}>\nيمكن الآن لأي وسيط استلام تذكرة.`);
+      return replyPrivate(interaction,"تم ترك التذكرة.");
+    }
+    if (interaction.customId === "ticket_close") {
+      const allowed = t.assignedId === interaction.user.id || isSenior(interaction.member,cfg) || hasRole(interaction.member,cfg.closeRoles);
+      if (!allowed) return replyPrivate(interaction,"القفل متاح للوسيط المستلم والرتب العليا والرتب المحددة فقط.");
+      const closer = interaction.user.id;
+      const mediatorId = t.assignedId;
+      const earned = !!mediatorId && !!t.plusAt;
+      if (mediatorId) {
+        db.history.push({ userId: mediatorId, amount: earned ? 1 : 0, reason: "ticket", at: Date.now(), channelId: interaction.channel.id, closedBy: closer });
+        if (earned) db.points[mediatorId] = (db.points[mediatorId] || 0) + 1;
+      }
+      delete db.tickets[interaction.channel.id]; save();
+      await interaction.reply({ content: earned ? "تم إغلاق التذكرة واحتساب نقطة للوسيط." : "تم إغلاق التذكرة. لم تُحتسب نقطة لعدم استيفاء الشروط.", ephemeral: true });
+      setTimeout(()=>interaction.channel.delete("MM ticket closed").catch(()=>{}),2500);
+    }
+  }
+});
+
+client.login(TOKEN);
