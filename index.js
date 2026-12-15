@@ -6,6 +6,26 @@ const {
 const fs = require("node:fs");
 const path = require("node:path");
 
+// Read Wispbyte's .env file before accessing process.env.
+// Existing system environment variables take priority over values in .env.
+const ENV_FILE = path.join(__dirname, ".env");
+if (fs.existsSync(ENV_FILE)) {
+  const envText = fs.readFileSync(ENV_FILE, "utf8").replace(/^\uFEFF/, "");
+  for (const line of envText.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const equalAt = trimmed.indexOf("=");
+    if (equalAt < 1) continue;
+    const key = trimmed.slice(0, equalAt).trim();
+    let value = trimmed.slice(equalAt + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    if (key && process.env[key] === undefined) process.env[key] = value;
+  }
+}
+
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
 const GUILD_ID = process.env.GUILD_ID;
