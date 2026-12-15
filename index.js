@@ -47,7 +47,7 @@ function guildCfg(guildId) {
   if (!db.guilds[guildId]) db.guilds[guildId] = {
     staffRoles: [], staffRolesByType: {}, seniorRoles: [], closeRoles: [], inspectRoles: [], addPointRoles: [],
     commandChannelId: "", ratingChannelId: "", ticketCategoryId: "",
-    typeCategories: {}, panelChannelId: "", panelMessageId: ""
+    typeCategories: {}, panelChannelId: "", panelMessageId: "", settingsPanelChannelId: "", settingsPanelMessageId: ""
   };
   return db.guilds[guildId];
 }
@@ -105,11 +105,11 @@ function mainPanelEmbed() {
 }
 function ticketTypeMenu() {
   return new ActionRowBuilder().addComponents(
-    new StringSelectMenuBuilder().setCustomId("ticket_type").setPlaceholder("اختر درجة الوسيط").addOptions(
-      { label: "Junior MM", value: "Junior MM", description: "الدرجة الأولى" },
-      { label: "Reliable MM", value: "Reliable MM", description: "الدرجة الثانية" },
-      { label: "Trusted MM", value: "Trusted MM", description: "الدرجة الثالثة" },
-      { label: "MONEY MM", value: "MONEY MM", description: "تذاكر الأموال" }
+    new StringSelectMenuBuilder().setCustomId("ticket_type").setPlaceholder("اختر نوع الوساطة").addOptions(
+      { label: "Junior MM", value: "Junior MM" },
+      { label: "Reliable MM", value: "Reliable MM" },
+      { label: "Trusted MM", value: "Trusted MM" },
+      { label: "MONEY MM", value: "MONEY MM" }
     )
   );
 }
@@ -126,9 +126,10 @@ function settingsEmbed(cfg) {
     `روم الأوامر: ${cfg.commandChannelId ? `<#${cfg.commandChannelId}>` : "غير محدد"}`,
     `روم التقييم: ${cfg.ratingChannelId ? `<#${cfg.ratingChannelId}>` : "غير محدد"}`,
     `كتالوج التكتات الافتراضي: ${cfg.ticketCategoryId ? `<#${cfg.ticketCategoryId}>` : "غير محدد"}`,
+    ...["Junior MM","Reliable MM","Trusted MM","MONEY MM"].map(type => `كتالوج ${type}: ${cfg.typeCategories?.[type] ? `<#${cfg.typeCategories[type]}>` : "غير محدد"}`),
     `روم لوحة التكتات: ${cfg.panelChannelId ? `<#${cfg.panelChannelId}>` : "غير محدد"}`,
     "",
-    "استخدم الأزرار لتعديل الإعدادات، ثم انشر لوحة التكتات."
+    "استخدم الأزرار لتعديل الإعدادات، وستتحدث هذه اللوحة تلقائياً بعد كل حفظ."
   ].join("\n"));
 }
 function settingsRows() {
@@ -148,6 +149,17 @@ function settingsRows() {
       new ButtonBuilder().setCustomId("cfg_publish").setLabel("نشر لوحة التكتات").setStyle(ButtonStyle.Success)
     )
   ];
+}
+async function refreshSettingsPanel(guild, cfg) {
+  if (!cfg.settingsPanelChannelId || !cfg.settingsPanelMessageId) return;
+  try {
+    const channel = await guild.channels.fetch(cfg.settingsPanelChannelId);
+    if (!channel || !channel.isTextBased()) return;
+    const msg = await channel.messages.fetch(cfg.settingsPanelMessageId);
+    await msg.edit({ embeds: [settingsEmbed(cfg)], components: settingsRows() });
+  } catch (error) {
+    console.error("Could not refresh settings panel:", error.message);
+  }
 }
 function roleModal(id, title, label, placeholder) {
   const modal = new ModalBuilder().setCustomId(id).setTitle(title);
@@ -187,7 +199,11 @@ client.on("messageCreate", async message => {
   if (content === `${PREFIX}لوحة تحكم`) {
     if (!message.member.permissions.has(PermissionFlagsBits.Administrator) && !isSenior(message.member, cfg))
       return message.reply("هذه اللوحة للرتب العليا أو إدارة السيرفر فقط.");
-    return message.reply({ embeds: [settingsEmbed(cfg)], components: settingsRows() });
+    const panelMessage = await message.reply({ embeds: [settingsEmbed(cfg)], components: settingsRows() });
+    cfg.settingsPanelChannelId = message.channel.id;
+    cfg.settingsPanelMessageId = panelMessage.id;
+    save();
+    return;
   }
 
   if (isTicket(message.channel)) {
@@ -285,7 +301,7 @@ client.on("interactionCreate", async interaction => {
       ["tip", "التيب / الهدية", "اكتب قيمة التيب أو الهدية"]
     ];
     for (const [id,label,placeholder] of fields) modal.addComponents(new ActionRowBuilder().addComponents(
-      new TextInputBuilder().setCustomId(id).setLabel(label).setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1000).setPlaceholder(placeholder)
+      new TextInputBuilder().setCustomId(id).setLabel(label).setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1000)
     ));
     return interaction.showModal(modal);
   }
@@ -387,23 +403,28 @@ client.on("interactionCreate", async interaction => {
     cfg.staffRolesByType = cfg.staffRolesByType || {};
     for (let i=0;i<types.length;i++) cfg.staffRolesByType[types[i]] = parseIds(interaction.fields.getTextInputValue(`r${i}`));
     save();
+    await refreshSettingsPanel(guild, cfg);
     return replyPrivate(interaction,"تم حفظ رتب الاستلام الأربعة، كل رتبة مرتبطة بنوع تكتها.");
   }
 
   if (interaction.isModalSubmit() && interaction.customId.startsWith("save_roles:")) {
     const prop = interaction.customId.split(":")[1];
     cfg[prop] = parseIds(interaction.fields.getTextInputValue("ids")); save();
+    await refreshSettingsPanel(guild, cfg);
     return replyPrivate(interaction,"تم حفظ الرتب بنجاح.");
   }
   if (interaction.isModalSubmit() && interaction.customId === "save_channels") {
     const get = id => (interaction.fields.getTextInputValue(id).match(/\d{17,20}/)||[])[0] || "";
     cfg.commandChannelId = get("commands"); cfg.ratingChannelId = get("rating"); cfg.ticketCategoryId = get("category"); save();
+    await refreshSettingsPanel(guild, cfg);
     return replyPrivate(interaction,"تم حفظ إعدادات الرومات.");
   }
   if (interaction.isModalSubmit() && interaction.customId === "save_categories") {
     const types = ["Junior MM","Reliable MM","Trusted MM","MONEY MM"];
     for (let i=0;i<types.length;i++) cfg.typeCategories[types[i]] = (interaction.fields.getTextInputValue(`c${i}`).match(/\d{17,20}/)||[])[0] || "";
-    save(); return replyPrivate(interaction,"تم حفظ كتالوجات أنواع التكتات.");
+    save();
+    await refreshSettingsPanel(guild, cfg);
+    return replyPrivate(interaction,"تم حفظ كتالوجات أنواع التكتات.");
   }
 
   if (interaction.isButton() && ["ticket_claim","ticket_leave","ticket_close"].includes(interaction.customId)) {
