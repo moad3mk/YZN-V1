@@ -45,7 +45,7 @@ catch (e) { console.error("Could not read data.json:", e); }
 function save() { fs.writeFileSync(DATA_FILE, JSON.stringify(db, null, 2)); }
 function guildCfg(guildId) {
   if (!db.guilds[guildId]) db.guilds[guildId] = {
-    staffRoles: [], seniorRoles: [], closeRoles: [], inspectRoles: [], addPointRoles: [],
+    staffRoles: [], staffRolesByType: {}, seniorRoles: [], closeRoles: [], inspectRoles: [], addPointRoles: [],
     commandChannelId: "", ratingChannelId: "", ticketCategoryId: "",
     typeCategories: {}, panelChannelId: "", panelMessageId: ""
   };
@@ -55,7 +55,16 @@ function hasRole(member, ids=[]) { return !!member && ids.some(id => member.role
 function isSenior(member, cfg) { return hasRole(member, cfg.seniorRoles); }
 function canInspect(member, cfg) { return isSenior(member, cfg) || hasRole(member, cfg.inspectRoles); }
 function canAddPoints(member, cfg) { return isSenior(member, cfg) || hasRole(member, cfg.addPointRoles); }
-function isStaff(member, cfg) { return hasRole(member, cfg.staffRoles) || isSenior(member, cfg); }
+function staffRolesForType(cfg, type) {
+  const specific = cfg.staffRolesByType?.[type] || [];
+  return specific.length ? specific : (cfg.staffRoles || []);
+}
+function allStaffRoleIds(cfg) {
+  return [...new Set([...(cfg.staffRoles || []), ...Object.values(cfg.staffRolesByType || {}).flat()])];
+}
+function isStaff(member, cfg, type) {
+  return hasRole(member, staffRolesForType(cfg, type)) || isSenior(member, cfg);
+}
 function isTicket(ch) { return !!db.tickets[ch.id]; }
 function mentionList(ids) { return ids.length ? ids.map(x => `<@&${x}>`).join(" ") : "غير محدد"; }
 function baseEmbed(title, description) {
@@ -107,16 +116,16 @@ function ticketTypeMenu() {
 function settingsEmbed(cfg) {
   return baseEmbed("لوحة تحكم MM Tickets", [
     "**إعدادات الرتب**",
-    `رتب الاستلام: ${mentionList(cfg.staffRoles)}`,
+    ...["Junior MM","Reliable MM","Trusted MM","MONEY MM"].map(type => `رتبة استلام ${type}: ${mentionList(staffRolesForType(cfg, type))}`),
     `رتب القفل الإضافية: ${mentionList(cfg.closeRoles)}`,
     `الرتب العليا: ${mentionList(cfg.seniorRoles)}`,
     `رتب فحص النقاط: ${mentionList(cfg.inspectRoles)}`,
     `رتب إضافة النقاط: ${mentionList(cfg.addPointRoles)}`,
     "",
-    "**إعدادات الرومات والتصنيفات**",
+    "**إعدادات الرومات والكتالوجات**",
     `روم الأوامر: ${cfg.commandChannelId ? `<#${cfg.commandChannelId}>` : "غير محدد"}`,
     `روم التقييم: ${cfg.ratingChannelId ? `<#${cfg.ratingChannelId}>` : "غير محدد"}`,
-    `تصنيف التكتات الافتراضي: ${cfg.ticketCategoryId ? `<#${cfg.ticketCategoryId}>` : "غير محدد"}`,
+    `كتالوج التكتات الافتراضي: ${cfg.ticketCategoryId ? `<#${cfg.ticketCategoryId}>` : "غير محدد"}`,
     `روم لوحة التكتات: ${cfg.panelChannelId ? `<#${cfg.panelChannelId}>` : "غير محدد"}`,
     "",
     "استخدم الأزرار لتعديل الإعدادات، ثم انشر لوحة التكتات."
@@ -135,7 +144,7 @@ function settingsRows() {
       new ButtonBuilder().setCustomId("cfg_channels").setLabel("إعداد الرومات").setStyle(ButtonStyle.Secondary)
     ),
     new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId("cfg_category").setLabel("تصنيف التكتات").setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId("cfg_category").setLabel("كتالوج التكتات").setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId("cfg_publish").setLabel("نشر لوحة التكتات").setStyle(ButtonStyle.Success)
     )
   ];
@@ -299,7 +308,7 @@ client.on("interactionCreate", async interaction => {
       { id: partnerId, allow: [PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages,PermissionFlagsBits.ReadMessageHistory] },
       { id: client.user.id, allow: [PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages,PermissionFlagsBits.ManageChannels,PermissionFlagsBits.ReadMessageHistory] }
     ];
-    for (const roleId of cfg.staffRoles) overwrites.push({ id: roleId, allow: [PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory] });
+    for (const roleId of staffRolesForType(cfg, type)) overwrites.push({ id: roleId, allow: [PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory] });
     for (const roleId of cfg.seniorRoles) overwrites.push({ id: roleId, allow: [PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory] });
     let channel;
     try {
@@ -337,7 +346,16 @@ client.on("interactionCreate", async interaction => {
       cfg.panelChannelId = ch.id; cfg.panelMessageId = sent.id; save();
       return interaction.editReply("تم نشر لوحة فتح التكتات في هذا الروم.");
     }
-    const roleKeys = { cfg_staff:["staffRoles","رتب الاستلام"], cfg_close:["closeRoles","رتب القفل"], cfg_senior:["seniorRoles","الرتب العليا"], cfg_inspect:["inspectRoles","رتب فحص النقاط"], cfg_addpoints:["addPointRoles","رتب إضافة النقاط"] };
+    if (key === "cfg_staff") {
+      const modal = new ModalBuilder().setCustomId("save_staff_by_type").setTitle("رتب الاستلام حسب نوع التكت");
+      const types = ["Junior MM","Reliable MM","Trusted MM","MONEY MM"];
+      for (let i=0;i<types.length;i++) modal.addComponents(new ActionRowBuilder().addComponents(
+        new TextInputBuilder().setCustomId(`r${i}`).setLabel(types[i] + " (رتبة الاستلام)").setStyle(TextInputStyle.Short).setRequired(false)
+          .setPlaceholder("منشن الرتبة أو آيديها").setValue((cfg.staffRolesByType?.[types[i]] || []).map(id=>`<@&${id}>`).join(" "))
+      ));
+      return interaction.showModal(modal);
+    }
+    const roleKeys = { cfg_close:["closeRoles","رتب القفل"], cfg_senior:["seniorRoles","الرتب العليا"], cfg_inspect:["inspectRoles","رتب فحص النقاط"], cfg_addpoints:["addPointRoles","رتب إضافة النقاط"] };
     if (roleKeys[key]) {
       const [prop,label] = roleKeys[key];
       return interaction.showModal(roleModal(`save_roles:${prop}`,label,`${label} (آيديات الرتب)`,`ضع آيديات الرتب مفصولة بمسافة أو منشن`));
@@ -347,7 +365,7 @@ client.on("interactionCreate", async interaction => {
       const fields = [
         ["commands","آيدي روم الأوامر",cfg.commandChannelId],
         ["rating","آيدي روم التقييم",cfg.ratingChannelId],
-        ["category","آيدي تصنيف التكتات",cfg.ticketCategoryId]
+        ["category","آيدي كتالوج التكتات",cfg.ticketCategoryId]
       ];
       for (const [id,label,value] of fields) modal.addComponents(new ActionRowBuilder().addComponents(
         new TextInputBuilder().setCustomId(id).setLabel(label).setStyle(TextInputStyle.Short).setRequired(false).setValue(value || "")
@@ -355,13 +373,21 @@ client.on("interactionCreate", async interaction => {
       return interaction.showModal(modal);
     }
     if (key === "cfg_category") {
-      const modal = new ModalBuilder().setCustomId("save_categories").setTitle("تصنيفات أنواع التكتات");
+      const modal = new ModalBuilder().setCustomId("save_categories").setTitle("كتالوج أنواع التكتات");
       const types = ["Junior MM","Reliable MM","Trusted MM","MONEY MM"];
       for (let i=0;i<types.length;i++) modal.addComponents(new ActionRowBuilder().addComponents(
-        new TextInputBuilder().setCustomId(`c${i}`).setLabel(types[i] + " (آيدي التصنيف)").setStyle(TextInputStyle.Short).setRequired(false).setValue(cfg.typeCategories[types[i]] || "")
+        new TextInputBuilder().setCustomId(`c${i}`).setLabel(types[i] + " (آيدي الكتالوج)").setStyle(TextInputStyle.Short).setRequired(false).setValue(cfg.typeCategories[types[i]] || "")
       ));
       return interaction.showModal(modal);
     }
+  }
+
+  if (interaction.isModalSubmit() && interaction.customId === "save_staff_by_type") {
+    const types = ["Junior MM","Reliable MM","Trusted MM","MONEY MM"];
+    cfg.staffRolesByType = cfg.staffRolesByType || {};
+    for (let i=0;i<types.length;i++) cfg.staffRolesByType[types[i]] = parseIds(interaction.fields.getTextInputValue(`r${i}`));
+    save();
+    return replyPrivate(interaction,"تم حفظ رتب الاستلام الأربعة، كل رتبة مرتبطة بنوع تكتها.");
   }
 
   if (interaction.isModalSubmit() && interaction.customId.startsWith("save_roles:")) {
@@ -377,20 +403,20 @@ client.on("interactionCreate", async interaction => {
   if (interaction.isModalSubmit() && interaction.customId === "save_categories") {
     const types = ["Junior MM","Reliable MM","Trusted MM","MONEY MM"];
     for (let i=0;i<types.length;i++) cfg.typeCategories[types[i]] = (interaction.fields.getTextInputValue(`c${i}`).match(/\d{17,20}/)||[])[0] || "";
-    save(); return replyPrivate(interaction,"تم حفظ تصنيفات أنواع التكتات.");
+    save(); return replyPrivate(interaction,"تم حفظ كتالوجات أنواع التكتات.");
   }
 
   if (interaction.isButton() && ["ticket_claim","ticket_leave","ticket_close"].includes(interaction.customId)) {
     const t = db.tickets[interaction.channel.id];
     if (!t) return replyPrivate(interaction,"هذه التذكرة غير مسجلة في النظام.");
     if (interaction.customId === "ticket_claim") {
-      if (!isStaff(interaction.member,cfg)) return replyPrivate(interaction,"ما عندكش رتبة تسمحلك باستلام التذاكر.");
+      if (!isStaff(interaction.member,cfg,t.type)) return replyPrivate(interaction,"ما عندكش رتبة استلام مخصصة لنوع التذكرة هذه.");
       if (t.assignedId) return replyPrivate(interaction,`<:BnOhEba:1504832716263133206> - عـزيـزي الإداري.\n\n> هـذة الـتـذكـرة مُـسـتـلـمـة بـالـفـعـل مـن قـبـل <@${t.assignedId}>`);
       t.assignedId = interaction.user.id;
       db.history.push({ userId: interaction.user.id, amount: 0, reason: "claim", at: Date.now(), channelId: interaction.channel.id });
       save();
       await interaction.channel.permissionOverwrites.edit(interaction.user.id,{ ViewChannel:true,SendMessages:true,ReadMessageHistory:true });
-      for (const roleId of [...cfg.staffRoles,...cfg.seniorRoles]) {
+      for (const roleId of [...allStaffRoleIds(cfg),...cfg.seniorRoles]) {
         await interaction.channel.permissionOverwrites.edit(roleId,{ ViewChannel:true,SendMessages:false,ReadMessageHistory:true }).catch(()=>{});
       }
       await interaction.channel.send(`- عـزيـزي الـعـضـو .\n\n- تـم إسـتـلام تـذكـرتـك مـن قـبـل أحـد أفـراد طـاقـم الـوسـطـاء : <@${interaction.user.id}>`);
@@ -399,7 +425,7 @@ client.on("interactionCreate", async interaction => {
     if (interaction.customId === "ticket_leave") {
       if (t.assignedId !== interaction.user.id) return replyPrivate(interaction,"زر الترك متاح للوسيط المستلم فقط.");
       const old = t.assignedId; t.assignedId = null; t.plusAt = null; save();
-      for (const roleId of [...cfg.staffRoles,...cfg.seniorRoles]) await interaction.channel.permissionOverwrites.edit(roleId,{ViewChannel:true,SendMessages:true,ReadMessageHistory:true}).catch(()=>{});
+      for (const roleId of [...allStaffRoleIds(cfg),...cfg.seniorRoles]) await interaction.channel.permissionOverwrites.edit(roleId,{ViewChannel:true,SendMessages:true,ReadMessageHistory:true}).catch(()=>{});
       await interaction.channel.send(`- تم ترك تذكرة من قبل <@${old}>\nيمكن الآن لأي وسيط استلام تذكرة.`);
       return replyPrivate(interaction,"تم ترك التذكرة.");
     }
