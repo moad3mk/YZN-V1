@@ -145,7 +145,8 @@ function settingsRows() {
     ),
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId("cfg_category").setLabel("كتالوج التكتات").setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId("cfg_publish").setLabel("نشر لوحة التكتات").setStyle(ButtonStyle.Success)
+      new ButtonBuilder().setCustomId("cfg_publish").setLabel("نشر لوحة التكتات").setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId("cfg_refresh").setLabel("تحديث لوحة التحكم").setStyle(ButtonStyle.Primary)
     )
   ];
 }
@@ -366,14 +367,34 @@ client.on("interactionCreate", async interaction => {
     if (!interaction.member.permissions.has(PermissionFlagsBits.Administrator) && !isSenior(interaction.member,cfg))
       return replyPrivate(interaction,"هذه الإعدادات للرتب العليا أو إدارة السيرفر فقط.");
     const key = interaction.customId;
+    if (key === "cfg_refresh") {
+      await interaction.deferReply({ ephemeral: true });
+      try {
+        await refreshSettingsPanel(guild,cfg);
+        return interaction.editReply("تم تحديث لوحة التحكم وعرض الإعدادات المحفوظة حالياً.");
+      } catch (error) {
+        console.error("Settings panel refresh failed:", error);
+        return interaction.editReply("تعذر تحديث اللوحة. تأكد أن رسالة لوحة التحكم ما زالت موجودة وأن البوت يملك صلاحية إدارة الرسائل.");
+      }
+    }
     if (key === "cfg_publish") {
       await interaction.deferReply({ ephemeral: true });
-      const ch = cfg.panelChannelId ? await guild.channels.fetch(cfg.panelChannelId).catch(()=>null) : interaction.channel;
-      if (!ch || !ch.isTextBased()) return replyPrivate(interaction,"اختار روم لوحة التكتات أولاً من إعداد الرومات.");
-      const sent = await ch.send({ embeds: [mainPanelEmbed()], components: [ticketTypeMenu()] });
-      cfg.panelChannelId = ch.id; cfg.panelMessageId = sent.id; save();
-      await refreshSettingsPanel(guild,cfg);
-      return interaction.editReply("تم نشر لوحة فتح التكتات في هذا الروم.");
+      try {
+        const ch = cfg.panelChannelId ? await guild.channels.fetch(cfg.panelChannelId).catch(()=>null) : interaction.channel;
+        if (!ch || !ch.isTextBased()) return interaction.editReply("روم لوحة التكتات غير محدد أو غير صالح. اختاره من إعداد الرومات أولاً.");
+        const me = await guild.members.fetchMe();
+        const perms = ch.permissionsFor(me);
+        if (!perms?.has(PermissionFlagsBits.ViewChannel) || !perms?.has(PermissionFlagsBits.SendMessages) || !perms?.has(PermissionFlagsBits.EmbedLinks)) {
+          return interaction.editReply("ما نقدرش ننشر في الروم المحدد. أعطِ البوت صلاحيات مشاهدة الروم وإرسال الرسائل وإرفاق الروابط.");
+        }
+        const sent = await ch.send({ embeds: [mainPanelEmbed()], components: [ticketTypeMenu()] });
+        cfg.panelChannelId = ch.id; cfg.panelMessageId = sent.id; save();
+        await refreshSettingsPanel(guild,cfg);
+        return interaction.editReply(`تم نشر لوحة فتح التكتات بنجاح في <#${ch.id}>.`);
+      } catch (error) {
+        console.error("Ticket panel publish failed:", error);
+        return interaction.editReply("فشل إرسال لوحة التكتات. راجع صلاحيات البوت في الروم المحدد، ثم جرّب مرة ثانية.");
+      }
     }
     if (key === "cfg_staff") {
       const types = ["Junior MM","Reliable MM","Trusted MM","MONEY MM"];
