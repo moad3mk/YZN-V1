@@ -313,7 +313,7 @@ client.on("interactionCreate", async interaction => {
     let channel;
     try {
       channel = await guild.channels.create({ name: safeName, type: ChannelType.GuildText, parent: categoryId, permissionOverwrites: overwrites });
-    } catch (e) { console.error(e); return interaction.editReply("فشل إنشاء التذكرة. تأكد من صلاحيات البوت والتصنيف."); }
+    } catch (e) { console.error(e); return interaction.editReply("فشل إنشاء التذكرة. تأكد من صلاحيات البوت والكتالوج المحدد."); }
     db.tickets[channel.id] = { ownerId: interaction.user.id, partnerId, type, trade, tip, assignedId: null, plusAt: null, createdAt: Date.now(), confirm: null };
     save();
     // Close automatically after 15 minutes if no mediator has claimed the ticket.
