@@ -368,9 +368,11 @@ client.on("interactionCreate", async interaction => {
     const key = interaction.customId;
     if (key === "cfg_publish") {
       await interaction.deferReply({ ephemeral: true });
-      const ch = interaction.channel;
+      const ch = cfg.panelChannelId ? await guild.channels.fetch(cfg.panelChannelId).catch(()=>null) : interaction.channel;
+      if (!ch || !ch.isTextBased()) return replyPrivate(interaction,"اختار روم لوحة التكتات أولاً من إعداد الرومات.");
       const sent = await ch.send({ embeds: [mainPanelEmbed()], components: [ticketTypeMenu()] });
       cfg.panelChannelId = ch.id; cfg.panelMessageId = sent.id; save();
+      await refreshSettingsPanel(guild,cfg);
       return interaction.editReply("تم نشر لوحة فتح التكتات في هذا الروم.");
     }
     if (key === "cfg_staff") {
@@ -388,7 +390,8 @@ client.on("interactionCreate", async interaction => {
       return interaction.reply({ content: "اختار الرومات مباشرة من القوائم. تم حذف خانة كتالوج التكتات من إعدادات الرومات:", ephemeral: true,
         components: [
           channelPicker("pick_channel:commands", "اختار روم الأوامر", ChannelType.GuildText, cfg.commandChannelId),
-          channelPicker("pick_channel:rating", "اختار روم التقييم", ChannelType.GuildText, cfg.ratingChannelId)
+          channelPicker("pick_channel:rating", "اختار روم التقييم", ChannelType.GuildText, cfg.ratingChannelId),
+          channelPicker("pick_channel:panel", "اختار روم لوحة فتح التكتات", ChannelType.GuildText, cfg.panelChannelId)
         ] });
     }
     if (key === "cfg_category") {
@@ -415,10 +418,11 @@ client.on("interactionCreate", async interaction => {
   }
   if (interaction.isChannelSelectMenu() && interaction.customId.startsWith("pick_channel:")) {
     const key = interaction.customId.split(":")[1];
-    if (!["commands","rating"].includes(key)) return replyPrivate(interaction,"اختيار غير صالح.");
-    cfg[key === "commands" ? "commandChannelId" : "ratingChannelId"] = interaction.values[0] || "";
+    if (!["commands","rating","panel"].includes(key)) return replyPrivate(interaction,"اختيار غير صالح.");
+    const prop = key === "commands" ? "commandChannelId" : key === "rating" ? "ratingChannelId" : "panelChannelId";
+    cfg[prop] = interaction.values[0] || "";
     save(); await refreshSettingsPanel(guild,cfg);
-    return replyPrivate(interaction, key === "commands" ? "تم حفظ روم الأوامر." : "تم حفظ روم التقييم.");
+    return replyPrivate(interaction, key === "commands" ? "تم حفظ روم الأوامر." : key === "rating" ? "تم حفظ روم التقييم." : "تم حفظ روم لوحة التكتات.");
   }
   if (interaction.isChannelSelectMenu() && interaction.customId.startsWith("pick_catalog:")) {
     const i = Number(interaction.customId.split(":")[1]);
