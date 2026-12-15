@@ -106,10 +106,10 @@ function mainPanelEmbed() {
 function ticketTypeMenu() {
   return new ActionRowBuilder().addComponents(
     new StringSelectMenuBuilder().setCustomId("ticket_type").setPlaceholder("اختر نوع الوساطة").addOptions(
-      { label: "Junior MM", value: "Junior MM" },
-      { label: "Reliable MM", value: "Reliable MM" },
-      { label: "Trusted MM", value: "Trusted MM" },
-      { label: "MONEY MM", value: "MONEY MM" }
+      { label: "Junior MM", value: "Junior MM", description: "التريدات الصغيرة" },
+      { label: "Reliable MM", value: "Reliable MM", description: "التريدات المتوسطة" },
+      { label: "Trusted MM", value: "Trusted MM", description: "التريدات الكبيرة" },
+      { label: "MONEY MM", value: "MONEY MM", description: "تريدات الأموال" }
     )
   );
 }
