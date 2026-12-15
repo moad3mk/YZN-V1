@@ -1,6 +1,6 @@
 const {
   Client, GatewayIntentBits, Partials, EmbedBuilder, ActionRowBuilder,
-  ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, ModalBuilder,
+  ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, ChannelSelectMenuBuilder, RoleSelectMenuBuilder, ModalBuilder,
   TextInputBuilder, TextInputStyle, ChannelType, PermissionFlagsBits
 } = require("discord.js");
 const fs = require("node:fs");
@@ -125,7 +125,6 @@ function settingsEmbed(cfg) {
     "**إعدادات الرومات والكتالوجات**",
     `روم الأوامر: ${cfg.commandChannelId ? `<#${cfg.commandChannelId}>` : "غير محدد"}`,
     `روم التقييم: ${cfg.ratingChannelId ? `<#${cfg.ratingChannelId}>` : "غير محدد"}`,
-    `كتالوج التكتات الافتراضي: ${cfg.ticketCategoryId ? `<#${cfg.ticketCategoryId}>` : "غير محدد"}`,
     ...["Junior MM","Reliable MM","Trusted MM","MONEY MM"].map(type => `كتالوج ${type}: ${cfg.typeCategories?.[type] ? `<#${cfg.typeCategories[type]}>` : "غير محدد"}`),
     `روم لوحة التكتات: ${cfg.panelChannelId ? `<#${cfg.panelChannelId}>` : "غير محدد"}`,
     "",
@@ -160,6 +159,18 @@ async function refreshSettingsPanel(guild, cfg) {
   } catch (error) {
     console.error("Could not refresh settings panel:", error.message);
   }
+}
+function rolePicker(customId, placeholder, selected=[]) {
+  return new ActionRowBuilder().addComponents(
+    new RoleSelectMenuBuilder().setCustomId(customId).setPlaceholder(placeholder)
+      .setMinValues(0).setMaxValues(25).setDefaultRoles(...selected)
+  );
+}
+function channelPicker(customId, placeholder, channelType, selected) {
+  const menu = new ChannelSelectMenuBuilder().setCustomId(customId).setPlaceholder(placeholder)
+    .setMinValues(0).setMaxValues(1).setChannelTypes(channelType);
+  if (selected) menu.setDefaultChannels(selected);
+  return new ActionRowBuilder().addComponents(menu);
 }
 function roleModal(id, title, label, placeholder) {
   const modal = new ModalBuilder().setCustomId(id).setTitle(title);
@@ -363,39 +374,60 @@ client.on("interactionCreate", async interaction => {
       return interaction.editReply("تم نشر لوحة فتح التكتات في هذا الروم.");
     }
     if (key === "cfg_staff") {
-      const modal = new ModalBuilder().setCustomId("save_staff_by_type").setTitle("رتب الاستلام حسب نوع التكت");
       const types = ["Junior MM","Reliable MM","Trusted MM","MONEY MM"];
-      for (let i=0;i<types.length;i++) modal.addComponents(new ActionRowBuilder().addComponents(
-        new TextInputBuilder().setCustomId(`r${i}`).setLabel(types[i] + " (رتبة الاستلام)").setStyle(TextInputStyle.Short).setRequired(false)
-          .setPlaceholder("منشن الرتبة أو آيديها").setValue((cfg.staffRolesByType?.[types[i]] || []).map(id=>`<@&${id}>`).join(" "))
-      ));
-      return interaction.showModal(modal);
+      return interaction.reply({ content: "اختار رتبة الاستلام لكل نوع تكت من القوائم:", ephemeral: true,
+        components: types.map((type,i)=>rolePicker(`pick_staff:${i}`, `رتبة استلام ${type}`, cfg.staffRolesByType?.[type] || [])) });
     }
     const roleKeys = { cfg_close:["closeRoles","رتب القفل"], cfg_senior:["seniorRoles","الرتب العليا"], cfg_inspect:["inspectRoles","رتب فحص النقاط"], cfg_addpoints:["addPointRoles","رتب إضافة النقاط"] };
     if (roleKeys[key]) {
       const [prop,label] = roleKeys[key];
-      return interaction.showModal(roleModal(`save_roles:${prop}`,label,`${label} (آيديات الرتب)`,`ضع آيديات الرتب مفصولة بمسافة أو منشن`));
+      return interaction.reply({ content: `اختار ${label} من القائمة:`, ephemeral: true,
+        components: [rolePicker(`pick_role:${prop}`, `اختار ${label}`, cfg[prop] || [])] });
     }
     if (key === "cfg_channels") {
-      const modal = new ModalBuilder().setCustomId("save_channels").setTitle("إعداد الرومات");
-      const fields = [
-        ["commands","آيدي روم الأوامر",cfg.commandChannelId],
-        ["rating","آيدي روم التقييم",cfg.ratingChannelId],
-        ["category","آيدي كتالوج التكتات",cfg.ticketCategoryId]
-      ];
-      for (const [id,label,value] of fields) modal.addComponents(new ActionRowBuilder().addComponents(
-        new TextInputBuilder().setCustomId(id).setLabel(label).setStyle(TextInputStyle.Short).setRequired(false).setValue(value || "")
-      ));
-      return interaction.showModal(modal);
+      return interaction.reply({ content: "اختار الرومات مباشرة من القوائم. تم حذف خانة كتالوج التكتات من إعدادات الرومات:", ephemeral: true,
+        components: [
+          channelPicker("pick_channel:commands", "اختار روم الأوامر", ChannelType.GuildText, cfg.commandChannelId),
+          channelPicker("pick_channel:rating", "اختار روم التقييم", ChannelType.GuildText, cfg.ratingChannelId)
+        ] });
     }
     if (key === "cfg_category") {
-      const modal = new ModalBuilder().setCustomId("save_categories").setTitle("كتالوج أنواع التكتات");
       const types = ["Junior MM","Reliable MM","Trusted MM","MONEY MM"];
-      for (let i=0;i<types.length;i++) modal.addComponents(new ActionRowBuilder().addComponents(
-        new TextInputBuilder().setCustomId(`c${i}`).setLabel(types[i] + " (آيدي الكتالوج)").setStyle(TextInputStyle.Short).setRequired(false).setValue(cfg.typeCategories[types[i]] || "")
-      ));
-      return interaction.showModal(modal);
+      return interaction.reply({ content: "اختار كتالوج (Category) لكل نوع تكت:", ephemeral: true,
+        components: types.map((type,i)=>channelPicker(`pick_catalog:${i}`, `كتالوج ${type}`, ChannelType.GuildCategory, cfg.typeCategories?.[type])) });
     }
+  }
+
+  if (interaction.isRoleSelectMenu() && interaction.customId.startsWith("pick_staff:")) {
+    const i = Number(interaction.customId.split(":")[1]);
+    const types = ["Junior MM","Reliable MM","Trusted MM","MONEY MM"];
+    if (!Number.isInteger(i) || !types[i]) return replyPrivate(interaction,"اختيار غير صالح.");
+    cfg.staffRolesByType = cfg.staffRolesByType || {};
+    cfg.staffRolesByType[types[i]] = interaction.values;
+    save(); await refreshSettingsPanel(guild,cfg);
+    return replyPrivate(interaction,`تم حفظ رتب استلام ${types[i]}.`);
+  }
+  if (interaction.isRoleSelectMenu() && interaction.customId.startsWith("pick_role:")) {
+    const prop = interaction.customId.split(":")[1];
+    if (!["closeRoles","seniorRoles","inspectRoles","addPointRoles"].includes(prop)) return replyPrivate(interaction,"اختيار غير صالح.");
+    cfg[prop] = interaction.values; save(); await refreshSettingsPanel(guild,cfg);
+    return replyPrivate(interaction,"تم حفظ الرتب وتحديث لوحة التحكم.");
+  }
+  if (interaction.isChannelSelectMenu() && interaction.customId.startsWith("pick_channel:")) {
+    const key = interaction.customId.split(":")[1];
+    if (!["commands","rating"].includes(key)) return replyPrivate(interaction,"اختيار غير صالح.");
+    cfg[key === "commands" ? "commandChannelId" : "ratingChannelId"] = interaction.values[0] || "";
+    save(); await refreshSettingsPanel(guild,cfg);
+    return replyPrivate(interaction, key === "commands" ? "تم حفظ روم الأوامر." : "تم حفظ روم التقييم.");
+  }
+  if (interaction.isChannelSelectMenu() && interaction.customId.startsWith("pick_catalog:")) {
+    const i = Number(interaction.customId.split(":")[1]);
+    const types = ["Junior MM","Reliable MM","Trusted MM","MONEY MM"];
+    if (!Number.isInteger(i) || !types[i]) return replyPrivate(interaction,"اختيار غير صالح.");
+    cfg.typeCategories = cfg.typeCategories || {};
+    cfg.typeCategories[types[i]] = interaction.values[0] || "";
+    save(); await refreshSettingsPanel(guild,cfg);
+    return replyPrivate(interaction,`تم حفظ كتالوج ${types[i]}.`);
   }
 
   if (interaction.isModalSubmit() && interaction.customId === "save_staff_by_type") {
