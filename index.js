@@ -559,7 +559,7 @@ client.on("interactionCreate", async interaction => {
         db.points[mediatorId] = (db.points[mediatorId] || 0) + 1;
       }
       delete db.tickets[interaction.channel.id]; save();
-      await interaction.reply({ content: earned ? (t.plusAt ? "تم إغلاق التذكرة واحتساب نقطة للوسيط، وتم تسجيلها في الفحص." : "تم إغلاق التذكرة واحتساب نقطة للوسيط، دون إدخالها في فحص النقاط.") : "تم إغلاق التذكرة. لم تُحتسب نقطة لعدم وجود وسيط مستلم.", ephemeral: true });
+      await interaction.reply({ content: "تم إغلاق التذكرة بنجاح.", ephemeral: true });
       setTimeout(()=>interaction.channel.delete("MM ticket closed").catch(()=>{}),2500);
     }
   }
