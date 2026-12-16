@@ -387,15 +387,18 @@ client.on("interactionCreate", async interaction => {
         setTimeout(() => channel.delete("MM ticket not claimed within 15 minutes").catch(()=>{}), 3000);
       }
     }, 15 * 60 * 1000);
-    const ticketRoleMentions = mentionList(staffRolesForType(cfg, type));
+    const ticketRoleIds = staffRolesForType(cfg, type);
+    const ticketRoleMentions = mentionList(ticketRoleIds);
     const embed = baseEmbed("طلب وسيط",
       ` <:emoji:1449195429584699503> تم إضافة الطرف الثاني إلى التذكرة بنجاح\n\n` +
       `<:emoji:1449161751743435006> الرجاء الانتظار حتى يقوم الوسيط بالرد.\n\n` +
-      `**رتبة استلام التكت**\n${ticketRoleMentions}\n\n` +
-      `**صاحب التكت**\n<@${interaction.user.id}>\n\n` +
-      `**الطرف الثاني**\n<@${partnerId}>\n\n` +
       `**نوع التذكرة**\n${type}\n\n**التيب**\n${tip}\n\n**التريد بالتفصيل**\n${trade}`);
-    await channel.send({ embeds: [embed], components: [ticketButtons()], allowedMentions: { users: [interaction.user.id, partnerId], roles: staffRolesForType(cfg, type) } });
+    await channel.send({
+      content: `${ticketRoleMentions} <@${interaction.user.id}> <@${partnerId}>`,
+      embeds: [embed],
+      components: [ticketButtons()],
+      allowedMentions: { users: [interaction.user.id, partnerId], roles: ticketRoleIds }
+    });
     return interaction.editReply(`تم فتح تذكرتك: ${channel}`);
   }
 
