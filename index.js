@@ -189,7 +189,7 @@ function addPoint(userId, amount, reason="manual") {
 function sevenDayStats(userId) {
   const since = Date.now() - 7 * 24 * 60 * 60 * 1000;
   const claims = db.history.filter(x => x.userId === userId && x.at >= since && x.reason === "claim");
-  const rows = db.history.filter(x => x.userId === userId && x.at >= since && x.reason === "ticket");
+  const rows = db.history.filter(x => x.userId === userId && x.at >= since && x.reason === "ticket" && x.includeInInspection !== false);
   return { accepted: claims.length, valid: rows.filter(x=>x.amount > 0).length, points: rows.reduce((n,x)=>n+x.amount,0) };
 }
 async function replyPrivate(interaction, content) {
@@ -243,7 +243,8 @@ client.on("messageCreate", async message => {
           message.channel.send("❌ تم رفض التريد من أحد الطرفين.");
           t.confirm = null; save();
         } else if (t.confirm.answers[t.ownerId] === "yes" && t.confirm.answers[t.partnerId] === "yes") {
-          await message.channel.send("**تم تأكيد التريد**\n✅ وافق الطرفان على التريد.\n\nيمكن للوسيط الآن إكمال التريد.");
+          await message.channel.send({ embeds: [baseEmbed("تمت الموافقة على التريد",
+            "✅ وافق الطرفان على التريد بنجاح.\n\nيمكن للوسيط الآن إكمال التريد.") ] });
           t.confirm = null; save();
         }
       }
@@ -544,13 +545,21 @@ client.on("interactionCreate", async interaction => {
       if (!allowed) return replyPrivate(interaction,"القفل متاح للوسيط المستلم والرتب العليا والرتب المحددة فقط.");
       const closer = interaction.user.id;
       const mediatorId = t.assignedId;
-      const earned = !!mediatorId && !!t.plusAt;
+      const earned = !!mediatorId;
       if (mediatorId) {
-        db.history.push({ userId: mediatorId, amount: earned ? 1 : 0, reason: "ticket", at: Date.now(), channelId: interaction.channel.id, closedBy: closer });
-        if (earned) db.points[mediatorId] = (db.points[mediatorId] || 0) + 1;
+        db.history.push({
+          userId: mediatorId,
+          amount: 1,
+          reason: "ticket",
+          includeInInspection: !!t.plusAt,
+          at: Date.now(),
+          channelId: interaction.channel.id,
+          closedBy: closer
+        });
+        db.points[mediatorId] = (db.points[mediatorId] || 0) + 1;
       }
       delete db.tickets[interaction.channel.id]; save();
-      await interaction.reply({ content: earned ? "تم إغلاق التذكرة واحتساب نقطة للوسيط." : "تم إغلاق التذكرة. لم تُحتسب نقطة لعدم استيفاء الشروط.", ephemeral: true });
+      await interaction.reply({ content: earned ? (t.plusAt ? "تم إغلاق التذكرة واحتساب نقطة للوسيط، وتم تسجيلها في الفحص." : "تم إغلاق التذكرة واحتساب نقطة للوسيط، دون إدخالها في فحص النقاط.") : "تم إغلاق التذكرة. لم تُحتسب نقطة لعدم وجود وسيط مستلم.", ephemeral: true });
       setTimeout(()=>interaction.channel.delete("MM ticket closed").catch(()=>{}),2500);
     }
   }
