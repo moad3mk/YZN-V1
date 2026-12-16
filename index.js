@@ -220,24 +220,29 @@ client.on("messageCreate", async message => {
 
   if (isTicket(message.channel)) {
     const t = db.tickets[message.channel.id];
-    if (t.assignedId && message.author.id === t.assignedId && content === "+") {
+    if (t.assignedId && message.author.id === t.assignedId && content === "+" && !t.plusAt) {
       t.plusAt = Date.now(); save();
-      if (cfg.ratingChannelId) {
-        const rating = message.guild.channels.cache.get(cfg.ratingChannelId);
-        if (rating) rating.send({ content: `يرجى تقييم الوسيط <@${t.assignedId}> بعد انتهاء التريد. التذكرة: ${message.channel.name}` }).catch(()=>{});
-      }
+      const ratingMention = cfg.ratingChannelId ? `<#${cfg.ratingChannelId}>` : "روم التقييم غير محدد حالياً";
+      await message.channel.send({
+        content: `كان معك الوسيط <@${t.assignedId}>\nلا تنسى تقييمك في ${ratingMention}`
+      }).catch(()=>{});
     }
     if (t.confirm && [t.ownerId, t.partnerId].includes(message.author.id)) {
       const answer = content.replace(/\s/g, "");
-      if (answer === "موافق") t.confirm.answers[message.author.id] = "yes";
-      if (answer === "رفض") t.confirm.answers[message.author.id] = "no";
+      if (answer === "موافق") {
+        t.confirm.answers[message.author.id] = "yes";
+        await message.react("✅").catch(()=>{});
+      }
+      if (answer === "رفض") {
+        t.confirm.answers[message.author.id] = "no";
+        await message.react("❌").catch(()=>{});
+      }
       save();
       if (answer === "موافق" || answer === "رفض") {
         if (t.confirm.answers[t.ownerId] === "no" || t.confirm.answers[t.partnerId] === "no") {
           message.channel.send("❌ تم رفض التريد من أحد الطرفين.");
           t.confirm = null; save();
         } else if (t.confirm.answers[t.ownerId] === "yes" && t.confirm.answers[t.partnerId] === "yes") {
-          await message.react("✅").catch(()=>{});
           await message.channel.send("**تم تأكيد التريد**\n✅ وافق الطرفان على التريد.\n\nيمكن للوسيط الآن إكمال التريد.");
           t.confirm = null; save();
         }
@@ -325,10 +330,36 @@ client.on("interactionCreate", async interaction => {
     const trade = interaction.fields.getTextInputValue("trade");
     const partnerRaw = interaction.fields.getTextInputValue("partner");
     const tip = interaction.fields.getTextInputValue("tip");
-    const partnerId = (partnerRaw.match(/\d{17,20}/) || [])[0];
-    if (!partnerId || partnerId === interaction.user.id) return interaction.editReply("اكتب منشن أو ID صحيح للطرف الثاني، ولازم يكون شخص غيرك.");
-    const partner = await guild.members.fetch(partnerId).catch(()=>null);
-    if (!partner) return interaction.editReply("ما قدرتش نلقى الطرف الثاني في السيرفر.");
+    const mentionedId = (partnerRaw.match(/\d{17,20}/) || [])[0];
+    let partner = mentionedId ? await guild.members.fetch(mentionedId).catch(()=>null) : null;
+    if (!partner) {
+      const wanted = partnerRaw.trim().replace(/^@/, "").toLowerCase();
+      const cached = guild.members.cache.filter(m =>
+        [m.user.username, m.user.globalName, m.displayName].some(n => n && n.toLowerCase() === wanted)
+      );
+      if (cached.size === 1) partner = cached.first();
+      else if (cached.size > 1) return interaction.editReply("الاسم موجود لأكثر من عضو. استعمل منشن العضو باش نحدده صح.");
+      else {
+        const results = await guild.members.search({ query: partnerRaw.trim().replace(/^@/, ""), limit: 10 }).catch(()=>null);
+        if (results) {
+          const exact = results.filter(m =>
+            [m.user.username, m.user.globalName, m.displayName].some(n => n && n.toLowerCase() === wanted)
+          );
+          if (exact.size === 1) partner = exact.first();
+          else if (exact.size > 1) return interaction.editReply("الاسم موجود لأكثر من عضو. استعمل منشن العضو باش نحدده صح.");
+          else {
+            const partial = results.filter(m =>
+              [m.user.username, m.user.globalName, m.displayName].some(n => n && n.toLowerCase().includes(wanted))
+            );
+            if (partial.size === 1) partner = partial.first();
+            else if (partial.size > 1) return interaction.editReply("لقيت أكثر من عضو بنفس الاسم تقريباً. استعمل منشن العضو باش نحدده صح.");
+          }
+        }
+      }
+    }
+    if (!partner) return interaction.editReply("ما لقيتش العضو بالاسم هذا. جرّب اسمه الصحيح أو منشنه.");
+    const partnerId = partner.id;
+    if (partnerId === interaction.user.id) return interaction.editReply("لازم تختار عضو غيرك للطرف الثاني.");
     const categoryId = cfg.typeCategories[type] || cfg.ticketCategoryId || null;
     const safeName = `mm-${type.toLowerCase().replace(/\s+/g,"-")}-${interaction.user.username}`.toLowerCase().replace(/[^a-z0-9-]/g,"").slice(0,90);
     const overwrites = [
@@ -498,14 +529,14 @@ client.on("interactionCreate", async interaction => {
       for (const roleId of [...allStaffRoleIds(cfg),...cfg.seniorRoles]) {
         await interaction.channel.permissionOverwrites.edit(roleId,{ ViewChannel:true,SendMessages:false,ReadMessageHistory:true }).catch(()=>{});
       }
-      await interaction.channel.send(`- عـزيـزي الـعـضـو .\n\n- تـم إسـتـلام تـذكـرتـك مـن قـبـل أحـد أفـراد طـاقـم الـوسـطـاء : <@${interaction.user.id}>`);
+      await interaction.channel.send({ embeds: [baseEmbed("تم استلام التذكرة", `عزيزي العضو، تم استلام تذكرتك من قبل الوسيط <@${interaction.user.id}>.\n\nيرجى انتظار الوسيط لإكمال إجراءات التريد.`)] });
       return replyPrivate(interaction,"تم استلام التذكرة بنجاح.");
     }
     if (interaction.customId === "ticket_leave") {
       if (t.assignedId !== interaction.user.id) return replyPrivate(interaction,"زر الترك متاح للوسيط المستلم فقط.");
       const old = t.assignedId; t.assignedId = null; t.plusAt = null; save();
       for (const roleId of [...allStaffRoleIds(cfg),...cfg.seniorRoles]) await interaction.channel.permissionOverwrites.edit(roleId,{ViewChannel:true,SendMessages:true,ReadMessageHistory:true}).catch(()=>{});
-      await interaction.channel.send(`- تم ترك تذكرة من قبل <@${old}>\nيمكن الآن لأي وسيط استلام تذكرة.`);
+      await interaction.channel.send({ embeds: [baseEmbed("تم ترك التذكرة", `قام الوسيط <@${old}> بترك التذكرة.\n\nيمكن الآن لأي وسيط مؤهل استلامها.`)] });
       return replyPrivate(interaction,"تم ترك التذكرة.");
     }
     if (interaction.customId === "ticket_close") {
