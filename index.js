@@ -245,9 +245,10 @@ client.on("messageCreate", async message => {
     }
   }
 
-  if (cfg.commandChannelId && message.channel.id !== cfg.commandChannelId) return;
   const args = content.split(/\s+/);
   const cmd = args[0];
+  const ticketCommand = isTicket(message.channel) && ["-rename", "-add", "-تاكيد"].includes(cmd);
+  if (cfg.commandChannelId && message.channel.id !== cfg.commandChannelId && !ticketCommand) return;
 
   if (cmd === "-نقاط") {
     const user = message.mentions.users.first() || message.author;
